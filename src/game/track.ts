@@ -6,6 +6,8 @@ export interface TrackSample {
   frac: number;
   x: number;
   y: number;
+  /** World Z (Euclidean forward axis) for perspective projection. */
+  wz: number;
   heading: number;
   curve: number;
   slope: number;
@@ -20,6 +22,8 @@ export class Track {
   readonly seed: number;
   readonly x: number[] = [];
   readonly y: number[] = [];
+  /** Euclidean forward coordinate — path z is arc length, wz bends with the road. */
+  readonly wz: number[] = [];
   readonly heading: number[] = [];
   readonly curve: number[] = [];
   readonly slope: number[] = [];
@@ -39,6 +43,7 @@ export class Track {
     this.rng = mulberry32(this.seed);
     this.x.push(0);
     this.y.push(0);
+    this.wz.push(0);
     this.heading.push(0);
     this.curve.push(0);
     this.slope.push(0);
@@ -67,6 +72,7 @@ export class Track {
       frac,
       x: lerp(this.x[index], this.x[next], frac),
       y: lerp(this.y[index], this.y[next], frac),
+      wz: lerp(this.wz[index], this.wz[next], frac),
       heading: lerp(this.heading[index], this.heading[next], frac),
       curve: lerp(this.curve[index], this.curve[next], frac),
       slope: lerp(this.slope[index], this.slope[next], frac),
@@ -91,6 +97,7 @@ export class Track {
 
     const headingNext = this.heading[i] + this.curveActive;
     this.x.push(this.x[i] + Math.sin(headingNext) * SEG_LEN);
+    this.wz.push(this.wz[i] + Math.cos(headingNext) * SEG_LEN);
     this.y.push(this.y[i] + this.slopeActive * SEG_LEN);
     this.heading.push(headingNext);
     this.curve.push(0);

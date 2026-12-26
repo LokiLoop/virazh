@@ -166,6 +166,15 @@ export class Game {
     this.renderer.setFxScale(scale);
   }
 
+  setReducedMotion(reduced: boolean): void {
+    this.renderer.setReducedMotion(reduced);
+  }
+
+  /** Current forward speed in world units per second (read by the renderer). */
+  get speedNow(): number {
+    return this.speed;
+  }
+
   setSettings(settings: Settings): void {
     this.settings = settings;
   }
@@ -194,7 +203,8 @@ export class Game {
     this.endTimer = 0;
     this.track = new Track(randomSeed());
 
-    this.playerZ = 0;
+    // Camera sits behind the car, so the run starts a little way into the track.
+    this.playerZ = 1.2;
     this.playerX = 0;
     this.steer = 0;
     this.distanceM = 0;
@@ -297,6 +307,13 @@ export class Game {
   clearKeys(): void {
     this.keys.left = false;
     this.keys.right = false;
+  }
+
+  /** Drops keyboard + touch steering, e.g. when the window loses focus. */
+  clearInput(): void {
+    this.keys.left = false;
+    this.keys.right = false;
+    this.pointerSteer = null;
   }
 
   /** value in [-1, 1] or null to release steering to the keyboard. */
@@ -510,7 +527,7 @@ export class Game {
       const dzRel = car.z - this.playerZ;
       const dx = Math.abs(car.x - this.playerX);
 
-      if (dzRel < COLLISION_DZ && dx < COLLISION_DX && this.invulnTimer <= 0) {
+      if (Math.abs(dzRel) < COLLISION_DZ && dx < COLLISION_DX && this.invulnTimer <= 0) {
         this.handleCrash();
         this.traffic.splice(i, 1);
         continue;
@@ -529,12 +546,12 @@ export class Game {
     for (let i = this.coins.length - 1; i >= 0; i--) {
       const coin = this.coins[i];
       const dzRel = coin.z - this.playerZ;
-      if (Math.abs(dzRel) < 0.3 && Math.abs(coin.x - this.playerX) < 0.19) {
+      if (Math.abs(dzRel) < 0.2 && Math.abs(coin.x - this.playerX) < 0.19) {
         this.collectCoin();
         this.coins.splice(i, 1);
         continue;
       }
-      if (dzRel < -0.7) this.coins.splice(i, 1);
+      if (dzRel < -0.15) this.coins.splice(i, 1);
     }
   }
 
@@ -555,7 +572,7 @@ export class Game {
       if (car.z - this.playerZ < -0.8) this.traffic.splice(i, 1);
     }
     for (let i = this.coins.length - 1; i >= 0; i--) {
-      if (this.coins[i].z - this.playerZ < -0.7) this.coins.splice(i, 1);
+      if (this.coins[i].z - this.playerZ < -0.15) this.coins.splice(i, 1);
     }
 
     if (this.endTimer <= 0) {

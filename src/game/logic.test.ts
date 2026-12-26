@@ -236,8 +236,23 @@ describe('track', () => {
     b.ensure(500);
     c.ensure(500);
     expect(a.x.slice(0, 400)).toEqual(b.x.slice(0, 400));
+    expect(a.wz.slice(0, 400)).toEqual(b.wz.slice(0, 400));
     expect(a.curve.slice(0, 400)).toEqual(b.curve.slice(0, 400));
     expect(a.x.slice(0, 400)).not.toEqual(c.x.slice(0, 400));
+  });
+
+  it('stores euclidean forward distance wz that matches x and heading', () => {
+    const track = new Track(424242);
+    expect(track.wz[0]).toBe(0);
+    track.ensure(400);
+    for (let i = 0; i < 400; i++) {
+      const dx = track.x[i + 1] - track.x[i];
+      const dw = track.wz[i + 1] - track.wz[i];
+      expect(Math.hypot(dx, dw)).toBeCloseTo(0.14, 10);
+      expect(dx).toBeCloseTo(Math.sin(track.heading[i + 1]) * 0.14, 10);
+      expect(dw).toBeCloseTo(Math.cos(track.heading[i + 1]) * 0.14, 10);
+    }
+    expect(track.wz[200]).toBeGreaterThan(20);
   });
 
   it('sample interpolates between nodes and clamps out-of-range z', () => {
@@ -248,6 +263,7 @@ describe('track', () => {
     expect(mid.index).toBe(3);
     expect(mid.frac).toBeCloseTo(0.5);
     expect(mid.x).toBeCloseTo((track.x[3] + track.x[4]) / 2);
+    expect(mid.wz).toBeCloseTo((track.wz[3] + track.wz[4]) / 2);
     expect(mid.heading).toBeCloseTo((track.heading[3] + track.heading[4]) / 2);
     const end = track.sample(1e9);
     expect(end.frac).toBeCloseTo(1);

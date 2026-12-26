@@ -814,6 +814,15 @@ window.addEventListener('keyup', (e) => {
   else if (isRightCode(e.code)) game.setKey('right', false);
 });
 
+// Losing window focus never delivers keyup: drop held steering so the car cannot lock.
+window.addEventListener('blur', () => {
+  game.clearInput();
+  steerPointerId = null;
+});
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) game.clearInput();
+});
+
 // ------------------------------------------------------------------ wiring
 
 app.addEventListener('click', (e) => {
@@ -904,8 +913,11 @@ window.addEventListener('orientationchange', scheduleResize);
 window.visualViewport?.addEventListener('resize', scheduleResize);
 
 function applyFxScale(): void {
-  game.setFxScale(prefersReducedMotion() ? 0.55 : 1);
+  const reduced = prefersReducedMotion();
+  game.setFxScale(reduced ? 0.55 : 1);
+  game.setReducedMotion(reduced);
 }
+motionQuery.addEventListener?.('change', applyFxScale);
 motionQuery.addEventListener?.('change', applyFxScale);
 
 // --------------------------------------------------------------------- boot

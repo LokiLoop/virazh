@@ -15,7 +15,7 @@ import {
 import type { Palette, RGB } from './config';
 import { paletteAt, rgb, shade } from './config';
 import { clamp, hash01, lerp } from './rng';
-import type { FxEvent, Tone, TrafficCar } from './types';
+import type { Coin, FxEvent, Tone, TrafficCar } from './types';
 import type { Game } from './engine';
 
 const TAU = Math.PI * 2;
@@ -139,6 +139,36 @@ function easeOutCubic(t: number): number {
   return 1 - u * u * u;
 }
 
+interface Camera {
+  z: number;
+  wz: number;
+  x: number;
+  focal: number;
+  horizon: number;
+  cx: number;
+  heading: number;
+  cosH: number;
+  sinH: number;
+  slope: number;
+  playerZ: number;
+  playerRoadY: number;
+}
+
+interface Projected {
+  x: number;
+  y: number;
+  scale: number;
+  cosRel: number;
+  depth: number;
+  rel: number;
+}
+
+interface PlayerScreen {
+  x: number;
+  y: number;
+  width: number;
+}
+
 export class Renderer {
   readonly canvas: HTMLCanvasElement;
   private readonly ctx: CanvasRenderingContext2D;
@@ -161,9 +191,19 @@ export class Renderer {
 
   private time = 0;
   private fxScale = 1;
+  private reducedMotion = false;
   private particles: Particle[] = [];
   private popups: Popup[] = [];
   private exhaustTimer = 0;
+  private smokeTimer = 0;
+  private carRoll = 0;
+  private carYaw = 0;
+  private vignette: CanvasGradient | null = null;
+  private vignetteKey = '';
+  private readonly nodeX = new Float64Array(VISIBLE_SEGMENTS + 8);
+  private readonly nodeY = new Float64Array(VISIBLE_SEGMENTS + 8);
+  private readonly nodeS = new Float64Array(VISIBLE_SEGMENTS + 8);
+  private readonly nodeW = new Float64Array(VISIBLE_SEGMENTS + 8);
 
   private readonly stars: Star[] = [];
   private readonly clouds: Cloud[] = [
@@ -218,6 +258,10 @@ export class Renderer {
     this.fxScale = clamp(scale, 0.3, 1);
   }
 
+  setReducedMotion(reduced: boolean): void {
+    this.reducedMotion = reduced;
+  }
+
   resize(w: number, h: number, dpr: number): void {
     const cw = Math.max(1, Math.round(w * dpr));
     const ch = Math.max(1, Math.round(h * dpr));
@@ -256,32 +300,40 @@ export class Renderer {
 
     this.syncPalette(engine);
     const track = engine.track;
-    const base = Math.floor(engine.playerZ / SEG_LEN);
-    const far = base + VISIBLE_SEGMENTS;
-    track.ensure(far + 3);
+    const cam = this.makeCamera(engine);
+    const far = Math.floor(cam.z / SEG_LEN) + VISIBLE_SEGMENTS;
+    track.ensure(far + 4);
 
-    const camSample = track.sample(engine.playerZ);
-    const focalBoost = 1 + 0.062 * engine.nitroVisual;
-    const cam = {
-      z: engine.playerZ,
-      x: camSample.x + engine.playerX * ROAD_WIDTH * CAM_FOLLOW,
-      y: camSample.y + CAM_HEIGHT,
-      focal: view.focal * focalBoost,
-      horizon: view.horizon,
-      cx: view.w / 2,
-    };
+    const ps = this.playerScreen(engine, cam);
+    this.consumeFx(engine, ps);
+    this.updateFx(engine, ps, step);
 
-    this.consumeFx(engine, camSample.heading);
-    this.updateFx(engine, step);
+    // Smooth visual steering state (render-only, simulation stays fixed-step).
+    const steerTarget = engine.dying ? 0 : engine.steer;
+    const ease = 1 - Math.exp(-step * 16);
+    this.carYaw += (steerTarget - this.carYaw) * ease;
+    this.carRoll += (steerTarget - this.carRoll) * ease;
+
+    // Camera bank: a subtle roll into bends keeps the horizon alive.
+    const nearSample = track.sample(engine.playerZ);
+    const bendSample = track.sample(engine.playerZ + 0.7);
+    const bend = bendSample.heading - nearSample.heading;
+    const bank = clamp(this.carRoll * 0.012 + bend * 0.16, -0.026, 0.026);
 
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
     ctx.setTransform(view.dpr, 0, 0, view.dpr, 0, 0);
 
+    // Fallback paint outside the rotated scene edges.
+    ctx.fillStyle = this.css.groundBase;
+    ctx.fillRect(0, 0, view.w, view.h);
+    ctx.fillStyle = this.css.skyTop;
+    ctx.fillRect(0, 0, view.w, view.horizon + 8);
+
     // Camera shake: decaying trauma in screen pixels, disabled via settings or reduced motion.
     let shakeX = 0;
     let shakeY = 0;
-    const trauma = engine.settings.shake ? engine.trauma : 0;
+    const trauma = engine.settings.shake && !this.reducedMotion ? engine.trauma : 0;
     if (trauma > 0.001) {
       const amp = trauma * trauma * Math.min(view.w, view.h) * 0.02;
       shakeX = amp * Math.sin(this.time * 57.3 + 1.1);
@@ -290,18 +342,96 @@ export class Renderer {
 
     ctx.save();
     ctx.translate(shakeX, shakeY);
+    if (Math.abs(bank) > 0.0005) {
+      ctx.translate(view.w / 2, view.horizon);
+      ctx.rotate(bank);
+      ctx.translate(-view.w / 2, -view.horizon);
+    }
 
     const parallax =
-      Math.sin(camSample.heading * 1.7) * view.w * 0.045 -
-      engine.playerX * view.w * 0.075 +
+      -bend * view.w * 1.15 -
+      engine.playerX * view.w * 0.07 +
       Math.sin(this.time * 0.07) * view.w * 0.004;
 
     this.drawBackground(ctx, parallax);
-    this.drawWorld(ctx, engine, cam, camSample.heading);
+    this.drawWorld(ctx, engine, cam, ps);
     this.drawFog(ctx);
     this.drawEffects(ctx, engine);
 
     ctx.restore();
+  }
+
+  private makeCamera(engine: Game): Camera {
+    const track = engine.track;
+    const view = this.view;
+    const camZ = Math.max(0, engine.playerZ - view.dzPlayer);
+    const camBase = track.sample(camZ);
+    const playerBase = track.sample(engine.playerZ);
+    const speedNorm = clamp(engine.speedNow / NITRO_MAX_SPEED, 0, 1.1);
+    const focalBoost = 1 + 0.032 * speedNorm + 0.05 * engine.nitroVisual;
+    const heading = playerBase.heading;
+    // Lateral follow must be perpendicular to the road tangent; adding to world x
+    // alone would leak steering into camera depth on curved headings (scale/car jumps).
+    const lateral = engine.playerX * ROAD_WIDTH * CAM_FOLLOW;
+    return {
+      z: camZ,
+      wz: camBase.wz - lateral * Math.sin(heading),
+      x: camBase.x + lateral * Math.cos(heading),
+      focal: view.focal * focalBoost,
+      horizon: view.horizon,
+      cx: view.w / 2,
+      heading,
+      cosH: Math.cos(heading),
+      sinH: Math.sin(heading),
+      slope: playerBase.slope,
+      playerZ: engine.playerZ,
+      playerRoadY: playerBase.y,
+    };
+  }
+
+  private projectSample(cam: Camera, sample: { x: number; y: number; wz: number; heading: number }, z: number): Projected | null {
+    const dx = sample.x - cam.x;
+    const dzW = sample.wz - cam.wz;
+    const lz = dx * cam.sinH + dzW * cam.cosH;
+    if (lz <= 0.04) return null;
+    const lx = dx * cam.cosH - dzW * cam.sinH;
+    const rel = sample.heading - cam.heading;
+    const cosRel = Math.max(0.22, Math.cos(rel));
+    const scale = cam.focal / lz;
+    // Slope-compensated elevation: constant slope keeps the road flat, crests/dips show up.
+    const effY = sample.y - cam.playerRoadY - cam.slope * (z - cam.playerZ);
+    return {
+      x: cam.cx + lx * scale,
+      y: cam.horizon + (CAM_HEIGHT - effY) * scale,
+      scale,
+      cosRel,
+      depth: lz,
+      rel,
+    };
+  }
+
+  private projectAt(cam: Camera, engine: Game, z: number): Projected | null {
+    return this.projectSample(cam, engine.track.sample(z), z);
+  }
+
+  private playerScreen(engine: Game, cam: Camera): PlayerScreen {
+    const view = this.view;
+    const p = this.projectAt(cam, engine, engine.playerZ);
+    const speedNorm = clamp(engine.speedNow / NITRO_MAX_SPEED, 0, 1.15);
+    const bobAmp = 0.25 + 0.75 * speedNorm + (engine.nitroActive ? 0.35 : 0);
+    const bob = Math.sin(this.time * (9 + 11 * speedNorm)) * bobAmp;
+    if (!p) {
+      return {
+        x: view.w / 2 + engine.playerX * ROAD_WIDTH * (1 - CAM_FOLLOW) * view.carScale,
+        y: view.carY + bob,
+        width: CAR_WIDTH * view.carScale,
+      };
+    }
+    return {
+      x: p.x + engine.playerX * ROAD_WIDTH * p.cosRel * p.scale,
+      y: p.y + bob,
+      width: CAR_WIDTH * view.carScale,
+    };
   }
 
   // ------------------------------------------------------------------ palette
@@ -430,6 +560,37 @@ export class Renderer {
       ctx.fill();
       ctx.restore();
     }
+
+    // Anamorphic lens flare: a soft horizontal bloom and a short chain of ghosts.
+    const flare = 1 - p.night * 0.9;
+    if (flare > 0.05) {
+      const bloomW = sunR * 2.6;
+      const bloom = ctx.createLinearGradient(sunX - bloomW, 0, sunX + bloomW, 0);
+      bloom.addColorStop(0, rgb(p.sunGlow, 0));
+      bloom.addColorStop(0.5, rgb(p.sunGlow, 0.22 * flare));
+      bloom.addColorStop(1, rgb(p.sunGlow, 0));
+      ctx.fillStyle = bloom;
+      ctx.fillRect(sunX - bloomW, sunY - sunR * 0.08, bloomW * 2, sunR * 0.16);
+
+      const dx = w / 2 - sunX;
+      const dy = h * 0.52 - sunY;
+      const diag = Math.min(w, h);
+      const ghosts: readonly [number, number, number][] = [
+        [0.42, 0.042, 0.1],
+        [0.72, 0.022, 0.14],
+        [1.12, 0.062, 0.07],
+      ];
+      for (const [k, r, a] of ghosts) {
+        const gx = sunX + dx * k;
+        const gy = sunY + dy * k;
+        const gr = diag * r;
+        if (gy < -gr || gy > this.view.h + gr) continue;
+        ctx.fillStyle = rgb(p.sunGlow, a * flare);
+        ctx.beginPath();
+        ctx.arc(gx, gy, gr, 0, TAU);
+        ctx.fill();
+      }
+    }
   }
 
   private drawRidges(ctx: CanvasRenderingContext2D, parallax: number): void {
@@ -512,129 +673,164 @@ export class Renderer {
 
   // --------------------------------------------------------------------- world
 
-  private drawWorld(
-    ctx: CanvasRenderingContext2D,
-    engine: Game,
-    cam: { z: number; x: number; y: number; focal: number; horizon: number; cx: number },
-    _heading: number,
-  ): void {
+  private drawWorld(ctx: CanvasRenderingContext2D, engine: Game, cam: Camera, ps: PlayerScreen): void {
     const track = engine.track;
-    const { h } = this.view;
+    const view = this.view;
+    const { w, h } = view;
     const night = this.pal.night;
     const base = Math.floor(cam.z / SEG_LEN);
+    const start = base + 1;
     const far = base + VISIBLE_SEGMENTS;
-    const playerDrawSeg = base + Math.max(1, Math.round(this.view.dzPlayer / SEG_LEN));
-    const ps = this.playerScreen(engine);
+    const count = far + 2 - start;
+    const nx = this.nodeX;
+    const ny = this.nodeY;
+    const ns = this.nodeS;
+    const nw = this.nodeW;
 
-    for (let i = far; i >= base + 1; i--) {
-      const dz1Raw = i * SEG_LEN - cam.z;
-      const dz1 = Math.max(dz1Raw, 0.025);
-      const dz2 = Math.max((i + 1) * SEG_LEN - cam.z, dz1 + 0.02);
-      const s1 = cam.focal / dz1;
-      const s2 = cam.focal / dz2;
-      const cx1 = cam.cx + (track.x[i] - cam.x) * s1;
-      const cy1 = cam.horizon + (cam.y - track.y[i]) * s1;
-      const cx2 = cam.cx + (track.x[i + 1] - cam.x) * s2;
-      const cy2 = cam.horizon + (cam.y - track.y[i + 1]) * s2;
+    for (let j = 0; j < count; j++) {
+      const i = start + j;
+      const dx = track.x[i] - cam.x;
+      const dw = track.wz[i] - cam.wz;
+      const lz = dx * cam.sinH + dw * cam.cosH;
+      if (lz <= 0.035) {
+        ns[j] = -1;
+        continue;
+      }
+      const lx = dx * cam.cosH - dw * cam.sinH;
+      const scale = cam.focal / lz;
+      const rel = track.heading[i] - cam.heading;
+      const cosRel = Math.max(0.22, Math.cos(rel));
+      const effY = track.y[i] - cam.playerRoadY - cam.slope * (i * SEG_LEN - cam.playerZ);
+      nx[j] = cam.cx + lx * scale;
+      ny[j] = cam.horizon + (CAM_HEIGHT - effY) * scale;
+      ns[j] = scale;
+      nw[j] = scale * cosRel;
+    }
 
-      if (cy1 > h + 90 && cy2 > h + 90) continue;
+    // Batched road layers: two tone paths per layer, one fill each (draw calls ~9 instead of ~500).
+    const terrainA = new Path2D();
+    const terrainB = new Path2D();
+    const rumbleA = new Path2D();
+    const rumbleB = new Path2D();
+    const roadA = new Path2D();
+    const roadB = new Path2D();
+    const lanes = new Path2D();
+    const outer = HALF_ROAD + RUMBLE_WIDTH;
+    const laneHalf = 0.013;
 
-      // Terrain strip.
-      const groundColor = Math.floor(i / 7) % 2 === 0 ? this.css.groundA : this.css.groundB;
-      this.quad(
-        ctx,
-        cx1 - TERRAIN_HALF * s1,
-        cy1,
-        cx1 + TERRAIN_HALF * s1,
-        cy1,
-        cx2 + TERRAIN_HALF * s2,
-        cy2,
-        cx2 - TERRAIN_HALF * s2,
-        cy2,
-        groundColor,
+    for (let i = far; i >= start; i--) {
+      const a = i - start;
+      if (ns[a] <= 0 || ns[a + 1] <= 0) continue;
+      const x1 = nx[a];
+      const y1 = ny[a];
+      const w1 = nw[a];
+      const x2 = nx[a + 1];
+      const y2 = ny[a + 1];
+      const w2 = nw[a + 1];
+      if (y1 > h + 180 && y2 > h + 180) continue;
+      if (x1 + TERRAIN_HALF * w1 < -240 && x2 + TERRAIN_HALF * w2 < -240) continue;
+      if (x1 - TERRAIN_HALF * w1 > w + 240 && x2 - TERRAIN_HALF * w2 > w + 240) continue;
+
+      const gPath = Math.floor(i / 7) % 2 === 0 ? terrainA : terrainB;
+      addQuad(
+        gPath,
+        x1 - TERRAIN_HALF * w1,
+        y1,
+        x1 + TERRAIN_HALF * w1,
+        y1,
+        x2 + TERRAIN_HALF * w2,
+        y2,
+        x2 - TERRAIN_HALF * w2,
+        y2,
       );
 
-      // Rumble strips are the outer band; asphalt is drawn inside them.
-      const outer = HALF_ROAD + RUMBLE_WIDTH;
-      const rumbleColor = Math.floor(i / 3) % 2 === 0 ? this.css.rumbleA : this.css.rumbleB;
-      this.band(ctx, cx1, cy1, s1, cx2, cy2, s2, outer, rumbleColor);
-      const asphalt = Math.floor(i / 6) % 2 === 0 ? this.css.roadA : this.css.roadB;
-      this.band(ctx, cx1, cy1, s1, cx2, cy2, s2, HALF_ROAD, asphalt);
+      const rPath = Math.floor(i / 3) % 2 === 0 ? rumbleA : rumbleB;
+      addQuad(rPath, x1 - outer * w1, y1, x1 + outer * w1, y1, x2 + outer * w2, y2, x2 - outer * w2, y2);
 
-      // Dashed lane dividers: 5 segments on, 5 off.
-      if (i % 10 < 5) {
-        const lw = 0.012;
+      const aPath = Math.floor(i / 6) % 2 === 0 ? roadA : roadB;
+      addQuad(aPath, x1 - HALF_ROAD * w1, y1, x1 + HALF_ROAD * w1, y1, x2 + HALF_ROAD * w2, y2, x2 - HALF_ROAD * w2, y2);
+
+      // Skip dashes whose near end is far below the viewport: their off-screen
+      // endpoints would stretch into huge stripes at the bottom edge.
+      if (i % 10 < 5 && y1 < h + 24) {
         for (let side = -1; side <= 1; side += 2) {
           const off = side * LANE_DIVIDER;
-          this.quad(
-            ctx,
-            cx1 + (off - lw) * s1,
-            cy1,
-            cx1 + (off + lw) * s1,
-            cy1,
-            cx2 + (off + lw) * s2,
-            cy2,
-            cx2 + (off - lw) * s2,
-            cy2,
-            this.css.lane,
+          addQuad(
+            lanes,
+            x1 + (off - laneHalf) * w1,
+            y1,
+            x1 + (off + laneHalf) * w1,
+            y1,
+            x2 + (off + laneHalf) * w2,
+            y2,
+            x2 + (off - laneHalf) * w2,
+            y2,
           );
         }
       }
-
-      this.drawProps(ctx, i, cx1, cy1, s1, dz1Raw, night);
-      this.drawCoinsAt(ctx, engine, i, cam);
-      this.drawTrafficAt(ctx, engine, i, cam, night);
-
-      if (!engine.attract && i === playerDrawSeg) {
-        this.drawPlayer(ctx, engine, ps, night);
-      }
     }
-  }
 
-  private quad(
-    ctx: CanvasRenderingContext2D,
-    x1: number,
-    y1: number,
-    x2: number,
-    y2: number,
-    x3: number,
-    y3: number,
-    x4: number,
-    y4: number,
-    color: string,
-  ): void {
-    ctx.fillStyle = color;
-    ctx.beginPath();
-    ctx.moveTo(x1, y1);
-    ctx.lineTo(x2, y2);
-    ctx.lineTo(x3, y3);
-    ctx.lineTo(x4, y4);
-    ctx.closePath();
-    ctx.fill();
-  }
+    ctx.fillStyle = this.css.groundA;
+    ctx.fill(terrainA);
+    ctx.fillStyle = this.css.groundB;
+    ctx.fill(terrainB);
+    ctx.fillStyle = this.css.rumbleA;
+    ctx.fill(rumbleA);
+    ctx.fillStyle = this.css.rumbleB;
+    ctx.fill(rumbleB);
+    ctx.fillStyle = this.css.roadA;
+    ctx.fill(roadA);
+    ctx.fillStyle = this.css.roadB;
+    ctx.fill(roadB);
 
-  private band(
-    ctx: CanvasRenderingContext2D,
-    cx1: number,
-    cy1: number,
-    s1: number,
-    cx2: number,
-    cy2: number,
-    s2: number,
-    halfWidth: number,
-    color: string,
-  ): void {
-    const a = halfWidth * s1;
-    const b = halfWidth * s2;
-    this.quad(ctx, cx1 - a, cy1, cx1 + a, cy1, cx2 + b, cy2, cx2 - b, cy2, color);
-  }
+    // Sunset bounce on the far asphalt: one narrow gradient strip above the road
+    // doubles as warm haze over the terrain, much cheaper than a full road gradient.
+    const sheenTop = cam.horizon - 6;
+    const sheenH = Math.max(84, h * 0.2);
+    const sheen = ctx.createLinearGradient(0, sheenTop, 0, sheenTop + sheenH);
+    const glow = this.pal.sunGlow;
+    sheen.addColorStop(0, rgb(glow, 0.18 * (1 - night * 0.55)));
+    sheen.addColorStop(0.45, rgb(glow, 0.07 * (1 - night * 0.55)));
+    sheen.addColorStop(1, rgb(glow, 0));
+    ctx.fillStyle = sheen;
+    ctx.fillRect(-20, sheenTop, w + 40, sheenH);
 
-  private playerScreen(engine: Game): { x: number; y: number; width: number } {
-    const v = this.view;
-    const x = v.w / 2 + engine.playerX * ROAD_WIDTH * (1 - CAM_FOLLOW) * v.carScale;
-    const bob = engine.nitroActive ? 1.35 : 0.7;
-    const y = v.carY + Math.sin(this.time * 13.5) * bob;
-    return { x, y, width: CAR_WIDTH * v.carScale };
+    ctx.fillStyle = this.css.lane;
+    ctx.fill(lanes);
+
+    // Roadside props, far to near.
+    for (let i = far; i >= start; i--) {
+      const a = i - start;
+      if (ns[a] <= 0) continue;
+      this.drawProps(ctx, i, nx[a], ny[a], ns[a], nw[a], i * SEG_LEN - cam.z, night, track.curve[i]);
+    }
+
+    // Coins, far to near.
+    const coins = [...engine.coins].sort((a, b) => b.z - a.z);
+    for (const coin of coins) {
+      if (coin.taken) continue;
+      const p = this.projectAt(cam, engine, coin.z);
+      if (!p || p.depth < 0.2) continue;
+      this.drawCoin(ctx, coin, p);
+    }
+
+    // Traffic, far to near.
+    const traffic = [...engine.traffic].sort((a, b) => b.z - a.z);
+    for (const car of traffic) {
+      if (car.hit) continue;
+      const p = this.projectAt(cam, engine, car.z);
+      if (!p || p.depth < 0.3) continue;
+      const width = 0.2 * p.scale * p.cosRel;
+      const x = p.x + car.x * ROAD_WIDTH * p.cosRel * p.scale;
+      if (x < -width * 1.2 || x > w + width * 1.2) continue;
+      const yaw = clamp(p.rel * 2.2, -0.42, 0.42);
+      this.drawTrafficCar(ctx, x, p.y, width, car, night, yaw);
+    }
+
+    // The player is nearest to the camera: draw it last so passes and crashes read clearly.
+    if (!engine.attract) {
+      this.drawPlayer(ctx, engine, ps, night);
+    }
   }
 
   // --------------------------------------------------------------------- props
@@ -645,8 +841,10 @@ export class Renderer {
     cx: number,
     cy: number,
     scale: number,
+    lateral: number,
     dz: number,
     night: number,
+    curve: number,
   ): void {
     const { w, h } = this.view;
     const p = this.pal;
@@ -659,7 +857,7 @@ export class Renderer {
       const wpx = Math.max(1, 0.02 * scale);
       if (hpx > 1.4 && cy > -20 && cy < h + 20) {
         for (let side = -1; side <= 1; side += 2) {
-          const px = cx + side * off * scale;
+          const px = cx + side * off * lateral;
           if (px < -20 || px > w + 20) continue;
           ctx.fillStyle = c.postBody;
           ctx.fillRect(px - wpx / 2, cy - hpx, wpx, hpx);
@@ -681,11 +879,24 @@ export class Renderer {
       }
     }
 
+    // Curve chevron boards on the outside of the bend — classic arcade cue.
+    if (i % 6 === 2 && Math.abs(curve) > 0.0042 && dz > 1.0) {
+      const dir = curve > 0 ? 1 : -1;
+      const side = -dir;
+      const off = side * (HALF_ROAD + RUMBLE_WIDTH + 0.2);
+      const px = cx + off * lateral;
+      const bh = clamp(0.14 * scale, 5, 46);
+      const bw = bh * 0.92;
+      if (bh > 5.5 && px > -bw && px < w + bw && cy > -bh && cy < h + bh * 2) {
+        this.drawChevron(ctx, px, cy, bw, bh, dir);
+      }
+    }
+
     // Palm trees, alternating sides every 8 segments.
     if (i % 8 === 3 && dz > 0.55) {
       const side = Math.floor(i / 8) % 2 === 0 ? -1 : 1;
       const worldOff = side * (HALF_ROAD + 0.62 + hash01(i, 31) * 0.5);
-      const px = cx + worldOff * scale;
+      const px = cx + worldOff * lateral;
       const hpx = (0.68 + hash01(i, 32) * 0.28) * scale;
       if (px > -hpx * 0.85 && px < w + hpx * 0.85 && cy > -hpx * 0.5 && cy < h + hpx * 0.35 && hpx < h * 2.6) {
         const sway = Math.sin(this.time * 1.15 + i * 0.41) * 0.03;
@@ -697,7 +908,7 @@ export class Renderer {
     if (i % 12 === 7) {
       const side = Math.floor(i / 12) % 2 === 0 ? -1 : 1;
       const off = side * (HALF_ROAD + RUMBLE_WIDTH + 0.38);
-      const px = cx + off * scale;
+      const px = cx + off * lateral;
       const py = cy;
       const ph = 0.55 * scale;
       const arm = -side * 0.3 * scale;
@@ -736,7 +947,7 @@ export class Renderer {
     if (i % 11 === 5 && dz > 0.8) {
       const side = Math.floor(i / 11) % 2 === 0 ? 1 : -1;
       const worldOff = side * (HALF_ROAD + 1.75 + hash01(i, 41) * 1.1);
-      const px = cx + worldOff * scale;
+      const px = cx + worldOff * lateral;
       const hpx = (0.52 + hash01(i, 42) * 0.42) * scale;
       if (px > -hpx && px < w + hpx && cy > -hpx && cy < h + 20 && hpx < h * 1.4) {
         ctx.fillStyle = c.palmTrunk;
@@ -754,6 +965,55 @@ export class Renderer {
           ctx.fill();
         }
       }
+    }
+  }
+
+  private drawChevron(
+    ctx: CanvasRenderingContext2D,
+    px: number,
+    baseY: number,
+    w: number,
+    h: number,
+    dir: number,
+  ): void {
+    const boardBottom = baseY - h * 0.72;
+    const boardTop = boardBottom - h;
+    const left = px - w / 2;
+    ctx.strokeStyle = '#1B2632';
+    ctx.lineWidth = Math.max(1.2, h * 0.09);
+    ctx.beginPath();
+    ctx.moveTo(px, baseY);
+    ctx.lineTo(px, boardBottom);
+    ctx.stroke();
+
+    ctx.fillStyle = '#1A2530';
+    ctx.fillRect(left - 1, boardTop - 1, w + 2, h + 2);
+    ctx.fillStyle = '#FFD05A';
+    ctx.fillRect(left + 1, boardTop + 1, w - 2, h - 2);
+
+    ctx.fillStyle = '#1A2530';
+    const s = h * 0.26;
+    for (let k = 0; k < 3; k++) {
+      const cx0 = left + w * (0.2 + k * 0.26);
+      const cy0 = boardTop + h * 0.5;
+      ctx.beginPath();
+      if (dir > 0) {
+        ctx.moveTo(cx0 - s * 0.45, cy0 - s);
+        ctx.lineTo(cx0 + s * 0.25, cy0);
+        ctx.lineTo(cx0 - s * 0.45, cy0 + s);
+        ctx.lineTo(cx0 + s * 0.05, cy0 + s);
+        ctx.lineTo(cx0 + s * 0.75, cy0);
+        ctx.lineTo(cx0 + s * 0.05, cy0 - s);
+      } else {
+        ctx.moveTo(cx0 + s * 0.45, cy0 - s);
+        ctx.lineTo(cx0 - s * 0.25, cy0);
+        ctx.lineTo(cx0 + s * 0.45, cy0 + s);
+        ctx.lineTo(cx0 - s * 0.05, cy0 + s);
+        ctx.lineTo(cx0 - s * 0.75, cy0);
+        ctx.lineTo(cx0 - s * 0.05, cy0 - s);
+      }
+      ctx.closePath();
+      ctx.fill();
     }
   }
 
@@ -827,71 +1087,38 @@ export class Renderer {
 
   // --------------------------------------------------------------------- coins
 
-  private drawCoinsAt(
-    ctx: CanvasRenderingContext2D,
-    engine: Game,
-    segment: number,
-    cam: { z: number; x: number; y: number; focal: number; horizon: number; cx: number },
-  ): void {
-    for (const coin of engine.coins) {
-      if (coin.taken || Math.floor(coin.z / SEG_LEN) !== segment) continue;
-      const dz = coin.z - cam.z;
-      if (dz < 0.25) continue;
-      const sample = engine.track.sample(coin.z);
-      const s = cam.focal / dz;
-      const x = cam.cx + (sample.x + coin.x - cam.x) * s;
-      const roadY = cam.horizon + (cam.y - sample.y) * s;
-      const r = 0.078 * s;
-      if (x < -r * 3 || x > this.view.w + r * 3) continue;
-      const bob = Math.sin(this.time * 4.2 + coin.seed * 5.3) * r * 0.14;
-      const y = roadY - r * 1.25 - bob;
-      const spin = 0.42 + 0.58 * Math.abs(Math.cos(this.time * 5.2 + coin.seed * 4.1));
-      const rx = Math.max(0.7, r * spin);
+  private drawCoin(ctx: CanvasRenderingContext2D, coin: Coin, p: Projected): void {
+    const s = p.scale;
+    const x = p.x + coin.x * ROAD_WIDTH * p.cosRel * s;
+    const r = 0.056 * s;
+    if (x < -r * 3 || x > this.view.w + r * 3) return;
+    const bob = Math.sin(this.time * 4.2 + coin.seed * 5.3) * r * 0.14;
+    const y = p.y - r * 1.25 - bob;
+    const spin = 0.42 + 0.58 * Math.abs(Math.cos(this.time * 5.2 + coin.seed * 4.1));
+    const rx = Math.max(0.7, r * spin);
 
-      ctx.fillStyle = 'rgba(255, 196, 80, 0.16)';
-      ctx.beginPath();
-      ctx.ellipse(x, y, rx * 1.85, r * 1.85, 0, 0, TAU);
-      ctx.fill();
+    ctx.fillStyle = 'rgba(255, 196, 80, 0.16)';
+    ctx.beginPath();
+    ctx.ellipse(x, y, rx * 1.85, r * 1.85, 0, 0, TAU);
+    ctx.fill();
 
-      ctx.fillStyle = '#FFC857';
-      ctx.beginPath();
-      ctx.ellipse(x, y, rx, r, 0, 0, TAU);
-      ctx.fill();
+    ctx.fillStyle = '#FFC857';
+    ctx.beginPath();
+    ctx.ellipse(x, y, rx, r, 0, 0, TAU);
+    ctx.fill();
 
-      ctx.fillStyle = '#FFE9A8';
-      ctx.beginPath();
-      ctx.ellipse(x - rx * 0.14, y - r * 0.12, rx * 0.66, r * 0.72, 0, 0, TAU);
-      ctx.fill();
+    ctx.fillStyle = '#FFE9A8';
+    ctx.beginPath();
+    ctx.ellipse(x - rx * 0.14, y - r * 0.12, rx * 0.66, r * 0.72, 0, 0, TAU);
+    ctx.fill();
 
-      ctx.fillStyle = '#C9821B';
-      ctx.beginPath();
-      ctx.ellipse(x, y, rx * 0.36, r * 0.48, 0, 0, TAU);
-      ctx.fill();
-    }
+    ctx.fillStyle = '#C9821B';
+    ctx.beginPath();
+    ctx.ellipse(x, y, rx * 0.36, r * 0.48, 0, 0, TAU);
+    ctx.fill();
   }
 
   // ------------------------------------------------------------------- traffic
-
-  private drawTrafficAt(
-    ctx: CanvasRenderingContext2D,
-    engine: Game,
-    segment: number,
-    cam: { z: number; x: number; y: number; focal: number; horizon: number; cx: number },
-    night: number,
-  ): void {
-    for (const car of engine.traffic) {
-      if (car.hit || Math.floor(car.z / SEG_LEN) !== segment) continue;
-      const dz = car.z - cam.z;
-      if (dz < 0.34) continue;
-      const sample = engine.track.sample(car.z);
-      const s = cam.focal / dz;
-      const x = cam.cx + (sample.x + car.x - cam.x) * s;
-      const width = 0.2 * s;
-      if (x < -width || x > this.view.w + width) continue;
-      const roadY = cam.horizon + (cam.y - sample.y) * s;
-      this.drawTrafficCar(ctx, x, roadY, width, car, night);
-    }
-  }
 
   private drawTrafficCar(
     ctx: CanvasRenderingContext2D,
@@ -900,6 +1127,7 @@ export class Renderer {
     width: number,
     car: TrafficCar,
     night: number,
+    yaw: number,
   ): void {
     const paint = TRAFFIC_PAINTS[car.color % TRAFFIC_PAINTS.length];
     const scale = width / 100;
@@ -907,6 +1135,12 @@ export class Renderer {
     ctx.save();
     ctx.translate(x, y);
     ctx.scale(scale, scale);
+    if (Math.abs(yaw) > 0.004) {
+      const pivot = -30;
+      ctx.translate(0, pivot);
+      ctx.transform(1 - Math.abs(yaw) * 0.1, 0, -yaw * 0.23, 1, 0, 0);
+      ctx.translate(0, -pivot);
+    }
 
     // Contact shadow.
     ctx.fillStyle = 'rgba(6, 10, 16, 0.36)';
@@ -1091,14 +1325,16 @@ export class Renderer {
     const width = ps.width;
     const s = width / 100;
     const dyingProgress = engine.dying ? 1 - clamp(engine.endTimer / DYING_TIME, 0, 1) : 0;
+    const steerVis = engine.dying ? clamp(engine.steer, -1, 1) * dyingProgress : clamp(this.carYaw, -1, 1);
+    const rollVis = engine.dying ? clamp(-engine.steer * 0.042, -0.05, 0.05) : -clamp(this.carRoll, -1, 1) * 0.052;
     const tilt =
-      clamp(-engine.steer * 0.042, -0.05, 0.05) +
+      rollVis +
       (engine.dying ? dyingProgress * dyingProgress * 0.92 * (engine.playerX >= 0 ? 1 : -1) : 0);
     const nitro = clamp(engine.nitroVisual, 0, 1);
+    const invuln = engine.invulnTimer > 0 && !engine.dying;
 
     ctx.save();
     ctx.translate(ps.x, ps.y);
-    if (engine.invulnTimer > 0 && !engine.dying) ctx.globalAlpha = 0.74;
 
     // Shadow stays flat on the road while the body rolls.
     ctx.fillStyle = 'rgba(6, 10, 16, 0.42)';
@@ -1106,8 +1342,20 @@ export class Renderer {
     ctx.ellipse(0, 4, width * 0.55, width * 0.095, 0, 0, TAU);
     ctx.fill();
 
+    // Readable invulnerability: soft pulse instead of a static ghost.
+    if (invuln) {
+      ctx.globalAlpha = this.reducedMotion ? 0.78 : 0.42 + 0.46 * (0.5 + 0.5 * Math.cos(this.time * 30));
+    }
+
     ctx.rotate(tilt);
     ctx.scale(s, s);
+    if (Math.abs(steerVis) > 0.002) {
+      // Rear-view yaw: the nose swings into the turn while the tail steps out.
+      const pivot = -30;
+      ctx.translate(0, pivot);
+      ctx.transform(1 - Math.abs(steerVis) * 0.1, 0, -steerVis * 0.24, 1, 0, 0);
+      ctx.translate(0, -pivot);
+    }
 
     // Nitro under-glow and flame tongues.
     if (nitro > 0.02) {
@@ -1354,13 +1602,13 @@ export class Renderer {
 
   // ------------------------------------------------------------------ fx layer
 
-  private consumeFx(engine: Game, _heading: number): void {
+  private consumeFx(engine: Game, ps: PlayerScreen): void {
     const events = engine.takeFxEvents();
     if (events.length === 0) return;
     const v = this.view;
-    const px = v.w / 2 + engine.playerX * ROAD_WIDTH * (1 - CAM_FOLLOW) * v.carScale;
-    const py = v.carY;
-    const carW = CAR_WIDTH * v.carScale;
+    const px = ps.x;
+    const py = ps.y;
+    const carW = ps.width;
     const k = clamp(v.w / 390, 0.85, 1.8) * this.fxScale;
 
     for (const ev of events) {
@@ -1510,11 +1758,35 @@ export class Renderer {
     }
   }
 
-  private updateFx(engine: Game, dt: number): void {
-    const v = this.view;
-    const px = v.w / 2 + engine.playerX * ROAD_WIDTH * (1 - CAM_FOLLOW) * v.carScale;
-    const py = v.carY;
-    const carW = CAR_WIDTH * v.carScale;
+  private updateFx(engine: Game, ps: PlayerScreen, dt: number): void {
+    const px = ps.x;
+    const py = ps.y;
+    const carW = ps.width;
+
+    // Tyre smoke while the car spins out after a fatal crash.
+    if (engine.dying && dt > 0) {
+      this.smokeTimer -= dt;
+      if (this.smokeTimer <= 0) {
+        this.smokeTimer = 0.045;
+        const side = Math.random() < 0.5 ? -1 : 1;
+        this.particles.push({
+          x: px + side * carW * 0.34 + (Math.random() - 0.5) * 10,
+          y: py - 4 - Math.random() * 8,
+          vx: side * (25 + Math.random() * 55),
+          vy: -22 - Math.random() * 40,
+          life: 0.45 + Math.random() * 0.3,
+          maxLife: 0.75,
+          size: 5 + Math.random() * 8,
+          color: '#D7D2CB',
+          alpha: 0.26,
+          gravity: -12,
+          drag: 1.8,
+          shape: 'circle',
+        });
+      }
+    } else {
+      this.smokeTimer = 0;
+    }
 
     // Continuous nitro exhaust.
     if (engine.nitroActive && dt > 0) {
@@ -1596,28 +1868,57 @@ export class Renderer {
       ctx.globalAlpha = 1;
     }
 
-    // Nitro speed lines.
+    // Speed rush lines: faint wind at high speed, dense cyan streaks under nitro.
     const nitro = clamp(engine.nitroVisual, 0, 1);
-    if (nitro > 0.02) {
+    const speedNorm = clamp(engine.speedNow / NITRO_MAX_SPEED, 0, 1);
+    const rush = this.reducedMotion ? nitro * 0.45 : nitro > 0.05 || speedNorm > 0.62 ? Math.max(speedNorm * speedNorm * 0.34, nitro) : 0;
+    if (rush > 0.05) {
       const cx = w / 2;
-      const cy = horizon + h * 0.12;
+      const cy = horizon + h * 0.02;
       const diag = Math.hypot(w, h);
-      const lines = 22;
-      ctx.lineCap = 'round';
+      const lines = 28;
+      const cold = nitro > 0.2;
+      const baseAlpha = cold ? 0.3 * nitro + 0.06 * speedNorm : 0.16 * speedNorm * speedNorm;
+      // Two batched strokes (thin/thick) instead of one stroke per line.
+      const thin = new Path2D();
+      const thick = new Path2D();
       for (let k = 0; k < lines; k++) {
-        const ang = (k / lines) * TAU + 0.21;
-        const speed = 2.3 + (k % 3) * 0.35;
+        const ang = (k / lines) * TAU + 0.17;
+        // Leave the central vanishing area clean: streaks live near the frame edges.
+        const bias = Math.abs(Math.cos(ang)) > 0.55 ? 1.08 : 0.92;
+        const speed = 2.1 + (k % 4) * 0.33 + nitro * 0.9;
         const phase = (this.time * speed + k * 0.37) % 1;
-        const r0 = diag * (0.32 + phase * 0.52);
-        const r1 = r0 + diag * (0.06 + 0.09 * phase);
-        const alpha = 0.26 * nitro * (1 - phase) * (0.6 + 0.4 * Math.sin(k * 2.1));
-        ctx.strokeStyle = `rgba(255, 243, 220, ${alpha})`;
-        ctx.lineWidth = 1.2 + (k % 3) * 0.5;
-        ctx.beginPath();
-        ctx.moveTo(cx + Math.cos(ang) * r0, cy + Math.sin(ang) * r0 * 1.12);
-        ctx.lineTo(cx + Math.cos(ang) * r1, cy + Math.sin(ang) * r1 * 1.12);
-        ctx.stroke();
+        const r0 = diag * (0.3 + phase * 0.56);
+        const r1 = r0 + diag * (0.05 + 0.1 * phase) * bias;
+        const path = k % 3 === 0 ? thick : thin;
+        path.moveTo(cx + Math.cos(ang) * r0, cy + Math.sin(ang) * r0 * 1.16);
+        path.lineTo(cx + Math.cos(ang) * r1, cy + Math.sin(ang) * r1 * 1.16);
       }
+      ctx.lineCap = 'round';
+      ctx.strokeStyle = cold ? 'rgb(186, 236, 255)' : 'rgb(255, 243, 220)';
+      ctx.globalAlpha = clamp(baseAlpha, 0, 1);
+      ctx.lineWidth = cold ? 1.5 : 1.1;
+      ctx.stroke(thin);
+      ctx.lineWidth = cold ? 2.4 : 1.9;
+      ctx.stroke(thick);
+      ctx.globalAlpha = 1;
+    }
+
+    // Nitro edge glow: cached radial vignette, cheap (one gradient fill).
+    if (nitro > 0.03) {
+      const key = `${w}x${h}`;
+      if (!this.vignette || this.vignetteKey !== key) {
+        const g = ctx.createRadialGradient(w / 2, h * 0.56, Math.min(w, h) * 0.34, w / 2, h * 0.56, Math.max(w, h) * 0.72);
+        g.addColorStop(0, 'rgba(60, 170, 255, 0)');
+        g.addColorStop(0.72, 'rgba(70, 180, 255, 0.1)');
+        g.addColorStop(1, 'rgba(120, 215, 255, 0.42)');
+        this.vignette = g;
+        this.vignetteKey = key;
+      }
+      ctx.globalAlpha = nitro * 0.85;
+      ctx.fillStyle = this.vignette;
+      ctx.fillRect(-10, -10, w + 20, h + 20);
+      ctx.globalAlpha = 1;
     }
 
     // Popups.
@@ -1656,6 +1957,24 @@ export class Renderer {
 }
 
 // ---- shared path helpers ----------------------------------------------------
+
+function addQuad(
+  path: Path2D,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  x3: number,
+  y3: number,
+  x4: number,
+  y4: number,
+): void {
+  path.moveTo(x1, y1);
+  path.lineTo(x2, y2);
+  path.lineTo(x3, y3);
+  path.lineTo(x4, y4);
+  path.closePath();
+}
 
 function roundRect(
   ctx: CanvasRenderingContext2D,

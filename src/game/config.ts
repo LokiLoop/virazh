@@ -6,7 +6,7 @@ export const HALF_ROAD = ROAD_WIDTH / 2;
 export const RUMBLE_WIDTH = 0.045;
 export const SEG_LEN = 0.14;
 export const CAM_HEIGHT = 0.62;
-export const CAM_FOLLOW = 0.72;
+export const CAM_FOLLOW = 0.6;
 export const TERRAIN_HALF = 5.5;
 
 export const LANE_DIVIDER = ROAD_WIDTH / 6;
@@ -15,7 +15,7 @@ export const LANE_COUNT = LANES.length;
 
 export const CAR_WIDTH = 0.21;
 export const COLLISION_DX = 0.19;
-export const COLLISION_DZ = 0.31;
+export const COLLISION_DZ = 0.22;
 export const NEAR_MISS_DX = 0.37;
 export const MAX_PLAYER_X = HALF_ROAD - CAR_WIDTH / 2 + 0.005;
 
