@@ -1,0 +1,361 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#14212B" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="description" content="ВИРАЖ — аркадная гонка на закате: уходи от потока, проскакивай вплотную и жги нитро." />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <title>ВИРАЖ — закатная гонка</title>
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+    <script src="./telegram-web-app.js"></script>
+  </head>
+  <body>
+    <!-- Icon sprite -->
+    <svg class="sprite" aria-hidden="true" focusable="false" width="0" height="0">
+      <symbol id="i-play" viewBox="0 0 24 24"><path d="M8.2 5.4v13.2L19 12z" fill="currentColor" stroke="none" /></symbol>
+      <symbol id="i-sound-on" viewBox="0 0 24 24">
+        <path d="M4 9.6h3.1L12 5.7v12.6l-4.9-3.9H4z" />
+        <path d="M15.4 9.2a4 4 0 0 1 0 5.6" />
+        <path d="M18 6.6a7.6 7.6 0 0 1 0 10.8" />
+      </symbol>
+      <symbol id="i-sound-off" viewBox="0 0 24 24">
+        <path d="M4 9.6h3.1L12 5.7v12.6l-4.9-3.9H4z" />
+        <path d="M16 9.6l5 4.8M21 9.6l-5 4.8" />
+      </symbol>
+      <symbol id="i-gear" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="3.1" />
+        <path d="M12 2.9v2.5M12 18.6v2.5M2.9 12h2.5M18.6 12h2.5M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M18.4 5.6l-1.8 1.8M7.4 16.6l-1.8 1.8" />
+      </symbol>
+      <symbol id="i-pause" viewBox="0 0 24 24">
+        <path d="M8.4 6.2v11.6M15.6 6.2v11.6" stroke-width="3.4" />
+      </symbol>
+      <symbol id="i-bolt" viewBox="0 0 24 24">
+        <path d="M13.4 2.4L5.3 13.6h5.2l-1 8 8.2-11.4h-5.3z" fill="currentColor" stroke="none" />
+      </symbol>
+      <symbol id="i-shield" viewBox="0 0 24 24">
+        <path d="M12 3.1l7.2 2.7v5.3c0 4.4-3 8-7.2 9.8-4.2-1.8-7.2-5.4-7.2-9.8V5.8z" />
+        <path d="M12 6.2v11.6" stroke-width="1.6" />
+      </symbol>
+      <symbol id="i-close" viewBox="0 0 24 24"><path d="M6.2 6.2l11.6 11.6M17.8 6.2L6.2 17.8" /></symbol>
+      <symbol id="i-trophy" viewBox="0 0 24 24">
+        <path d="M8 3.8h8v5.3a4 4 0 0 1-8 0z" />
+        <path d="M8 5.4H5.2V7a3 3 0 0 0 3 3M16 5.4h2.8V7a3 3 0 0 1-3 3" />
+        <path d="M12 13.2v3.4M8.6 20.3h6.8M9.8 16.6h4.4v3.7H9.8z" />
+      </symbol>
+      <symbol id="i-share" viewBox="0 0 24 24">
+        <path d="M12 15.2V3.8M7.9 7.8L12 3.7l4.1 4.1" />
+        <path d="M5 12.6v6.1a1.6 1.6 0 0 0 1.6 1.6h10.8a1.6 1.6 0 0 0 1.6-1.6v-6.1" />
+      </symbol>
+    </svg>
+
+    <div id="app" class="app" data-screen="menu">
+      <canvas id="game-canvas" class="game-canvas" aria-hidden="true"></canvas>
+
+      <!-- ============================== MENU ============================== -->
+      <section class="screen menu" id="menu-screen" aria-label="Главное меню">
+        <header class="menu-top">
+          <div class="brand" aria-label="ВИРАЖ">
+            <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
+              <defs>
+                <clipPath id="mark-clip"><circle cx="16" cy="16" r="15" /></clipPath>
+              </defs>
+              <circle cx="16" cy="16" r="15" fill="#0E1A24" />
+              <g clip-path="url(#mark-clip)">
+                <circle cx="16" cy="12.4" r="5.4" fill="#FFC857" />
+                <path d="M3.5 19.4h25L23 31H9z" fill="#FF5C35" />
+                <path d="M15.1 20.2h1.8l.9 2.2h-3.6zM15.4 23.6h1.2l1 2.6h-3.2zM15.6 27.6h.8l.9 2.4h-2.6z" fill="#FFF1D6" />
+              </g>
+              <circle cx="16" cy="16" r="14.5" fill="none" stroke="rgba(255,241,214,.28)" />
+            </svg>
+            <span>ВИРАЖ</span>
+          </div>
+          <div class="menu-actions">
+            <button class="icon-btn" id="btn-sound" type="button" aria-pressed="true" aria-label="Выключить звук">
+              <svg class="icon icon-sound-on" aria-hidden="true" focusable="false"><use href="#i-sound-on" /></svg>
+              <svg class="icon icon-sound-off" aria-hidden="true" focusable="false"><use href="#i-sound-off" /></svg>
+            </button>
+            <button class="icon-btn" id="btn-settings" type="button" aria-label="Настройки">
+              <svg class="icon" aria-hidden="true" focusable="false"><use href="#i-gear" /></svg>
+            </button>
+          </div>
+        </header>
+
+        <div class="menu-hero">
+          <p class="menu-kicker"><span class="kicker-dash" aria-hidden="true"></span>Аркадный заезд у моря</p>
+          <h1 class="logo">ВИРАЖ</h1>
+          <p class="menu-tagline">Уходи от потока, проскакивай вплотную и жги нитро, пока закат тонет в ночи.</p>
+        </div>
+
+        <div class="menu-bottom">
+          <div class="best-card" id="best-card">
+            <div class="best-info">
+              <span class="best-label">ЛУЧШИЙ ЗАЕЗД</span>
+              <span class="best-dist" id="menu-best-dist">Пока нет заездов</span>
+            </div>
+            <div class="best-score-wrap">
+              <strong class="best-score" id="menu-best-score">—</strong>
+              <span class="zone-tag" id="menu-best-zone" data-zone="0" hidden>ЗОЛОТОЙ ЧАС</span>
+            </div>
+          </div>
+
+          <button class="btn btn-primary btn-start" id="btn-start" type="button">
+            <svg class="icon" aria-hidden="true" focusable="false"><use href="#i-play" /></svg>
+            <span>СТАРТ ЗАЕЗДА</span>
+          </button>
+
+          <div class="row-2">
+            <button class="btn btn-secondary" id="btn-board" type="button">
+              <span>РЕКОРДЫ</span>
+            </button>
+            <button class="btn btn-secondary" id="btn-help" type="button">
+              <span>КАК ИГРАТЬ</span>
+            </button>
+          </div>
+
+          <p class="controls-legend">
+            <span class="for-touch">Веди пальцем по трассе · нитро — кнопка справа</span>
+            <span class="for-desktop">← → или A D — руль · Пробел — нитро · Esc — пауза</span>
+          </p>
+        </div>
+      </section>
+
+      <!-- =============================== HUD =============================== -->
+      <section class="hud" id="hud" tabindex="-1" aria-label="Заезд">
+        <div class="hud-top">
+          <div class="hud-left">
+            <button class="icon-btn hud-pause" id="btn-pause" type="button" aria-label="Пауза">
+              <svg class="icon" aria-hidden="true" focusable="false"><use href="#i-pause" /></svg>
+            </button>
+            <div class="hud-score">
+              <span class="hud-label">ОЧКИ</span>
+              <strong class="hud-score-value" id="hud-score">0</strong>
+              <span class="hud-dist" id="hud-dist">0 м</span>
+            </div>
+          </div>
+
+          <div class="hud-right">
+            <div class="hull" id="hud-hull" role="img" aria-label="Корпус: 3 из 3">
+              <svg class="icon hull-pip" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#i-shield" /></svg>
+              <svg class="icon hull-pip" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#i-shield" /></svg>
+              <svg class="icon hull-pip" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#i-shield" /></svg>
+            </div>
+            <div class="hud-speed"><strong id="hud-speed">0</strong><span>км/ч</span></div>
+          </div>
+
+          <div class="hud-sub">
+            <div class="zone-pill" id="zone-pill">ЗОЛОТОЙ ЧАС</div>
+            <div class="combo-chip" id="combo-chip" aria-hidden="true">
+              <span class="combo-mult" id="combo-mult">×2</span>
+              <span class="combo-text">КОМБО</span>
+              <span class="combo-bar"><i id="combo-bar-fill"></i></span>
+            </div>
+          </div>
+        </div>
+
+        <div class="zone-banner" id="zone-banner" role="status" aria-live="polite">
+          <span class="zone-banner-name" id="zone-banner-name"></span>
+          <span class="zone-banner-dist" id="zone-banner-dist"></span>
+        </div>
+
+        <div class="hud-bottom">
+          <div class="steer-ui">
+            <p class="steer-hint" id="steer-hint">Веди пальцем по трассе</p>
+            <div class="steer-meter" aria-hidden="true">
+              <span class="steer-tick" style="left: 14%"></span>
+              <span class="steer-tick" style="left: 50%"></span>
+              <span class="steer-tick" style="left: 86%"></span>
+              <span class="steer-dot" id="steer-dot"></span>
+            </div>
+          </div>
+
+          <div class="nitro-wrap">
+            <span class="nitro-hint" id="nitro-hint" role="status" aria-live="polite">нужно 20%</span>
+            <button class="nitro-btn" id="btn-nitro" type="button" aria-label="Нитро: заряд 0%">
+              <span class="nitro-ring" aria-hidden="true"></span>
+              <span class="nitro-core">
+                <svg class="icon nitro-bolt" aria-hidden="true" focusable="false"><use href="#i-bolt" /></svg>
+                <span class="nitro-value" id="nitro-value">0%</span>
+                <span class="nitro-tag" id="nitro-tag">НИТРО</span>
+              </span>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============================== DIALOGS ============================ -->
+      <dialog class="modal" id="dlg-pause" aria-labelledby="pause-title">
+        <div class="sheet sheet-pause">
+          <div class="sheet-head">
+            <div>
+              <p class="eyebrow">ЗАЕЗД НА ПАУЗЕ</p>
+              <h2 id="pause-title">ПАУЗА</h2>
+            </div>
+          </div>
+          <div class="pause-stats">
+            <div><span>ОЧКИ</span><strong id="pause-score">0</strong></div>
+            <div><span>МЕТРЫ</span><strong id="pause-dist">0 м</strong></div>
+            <div><span>КОМБО</span><strong id="pause-combo">×1</strong></div>
+          </div>
+          <div class="sheet-actions">
+            <button class="btn btn-primary" id="btn-resume" type="button">
+              <svg class="icon" aria-hidden="true" focusable="false"><use href="#i-play" /></svg>
+              <span>ПРОДОЛЖИТЬ</span>
+            </button>
+            <div class="row-2">
+              <button class="btn btn-secondary" id="btn-restart" type="button">ЗАНОВО</button>
+              <button class="btn btn-secondary" id="btn-pause-menu" type="button">В МЕНЮ</button>
+            </div>
+          </div>
+        </div>
+      </dialog>
+
+      <dialog class="modal" id="dlg-finish" aria-labelledby="finish-title">
+        <div class="sheet sheet-finish">
+          <div class="finish-head">
+            <div>
+              <p class="eyebrow">ИТОГ ЗАЕЗДА</p>
+              <h2 id="finish-title">ЗАЕЗД ОКОНЧЕН</h2>
+            </div>
+            <span class="badge-record" id="finish-badge" hidden>РЕКОРД</span>
+          </div>
+          <div class="result-hero">
+            <span class="result-label">ОЧКИ</span>
+            <strong class="result-score" id="finish-score">0</strong>
+            <p class="result-rank" id="finish-rank"></p>
+          </div>
+          <dl class="result-grid">
+            <div><dt>ДИСТАНЦИЯ</dt><dd id="finish-dist">0 м</dd></div>
+            <div><dt>ВИРАЖЫ</dt><dd id="finish-overtakes">0</dd></div>
+            <div><dt>ВПЛОТНУЮ</dt><dd id="finish-near">0</dd></div>
+            <div><dt>КОМБО</dt><dd id="finish-combo">×1</dd></div>
+          </dl>
+          <p class="result-meta" id="finish-meta"></p>
+          <p class="finish-share-note" id="finish-share-note" role="status" aria-live="polite"></p>
+          <div class="sheet-actions">
+            <button class="btn btn-primary" id="btn-again" type="button">ЕЩЁ ЗАЕЗД</button>
+            <div class="row-2">
+              <button class="btn btn-secondary" id="btn-finish-board" type="button">РЕКОРДЫ</button>
+              <button class="btn btn-secondary" id="btn-share" type="button">ПОДЕЛИТЬСЯ</button>
+            </div>
+            <button class="btn btn-ghost" id="btn-finish-menu" type="button">В МЕНЮ</button>
+          </div>
+        </div>
+      </dialog>
+
+      <dialog class="modal" id="dlg-board" aria-labelledby="board-title">
+        <div class="sheet sheet-board">
+          <div class="sheet-head">
+            <div>
+              <p class="eyebrow">ЛИЧНЫЙ ЗАЧЁТ</p>
+              <h2 id="board-title">РЕКОРДЫ</h2>
+            </div>
+            <button class="icon-btn" type="button" data-close aria-label="Закрыть">
+              <svg class="icon" aria-hidden="true" focusable="false"><use href="#i-close" /></svg>
+            </button>
+          </div>
+          <ol class="board-list" id="board-list"></ol>
+          <div class="empty" id="board-empty" hidden>
+            <div class="empty-icon" aria-hidden="true">
+              <svg class="icon" viewBox="0 0 24 24"><use href="#i-trophy" /></svg>
+            </div>
+            <strong>Рекордов пока нет</strong>
+            <p>Съезди первый заезд — результат появится здесь.</p>
+            <button class="btn btn-primary" id="btn-board-start" type="button">СТАРТ ЗАЕЗДА</button>
+          </div>
+          <p class="sheet-note" id="board-note">Топ-10 заездов. В Telegram результаты синхронизируются через облако.</p>
+        </div>
+      </dialog>
+
+      <dialog class="modal" id="dlg-help" aria-labelledby="help-title">
+        <div class="sheet sheet-help">
+          <div class="sheet-head">
+            <div>
+              <p class="eyebrow">ПРАВИЛА ЗАЕЗДА</p>
+              <h2 id="help-title">КАК ИГРАТЬ</h2>
+            </div>
+            <button class="icon-btn" type="button" data-close aria-label="Закрыть">
+              <svg class="icon" aria-hidden="true" focusable="false"><use href="#i-close" /></svg>
+            </button>
+          </div>
+          <ol class="help-list">
+            <li>
+              <span class="help-num" aria-hidden="true">01</span>
+              <div>
+                <strong>Руль</strong>
+                <p>Веди пальцем по трассе влево и вправо. На компьютере — <kbd>←</kbd> <kbd>→</kbd> или <kbd>A</kbd> <kbd>D</kbd>.</p>
+              </div>
+            </li>
+            <li>
+              <span class="help-num" aria-hidden="true">02</span>
+              <div>
+                <strong>Комбо за риск</strong>
+                <p>Проезжай вплотную к машинам: множитель растёт до <b>×5</b> и увеличивает все очки. Монеты продлевают комбо.</p>
+              </div>
+            </li>
+            <li>
+              <span class="help-num" aria-hidden="true">03</span>
+              <div>
+                <strong>Нитро</strong>
+                <p>Заряжается за монеты и проезды вплотную. Жми кнопку с молнией или <kbd>Пробел</kbd> — очки за дистанцию удваиваются.</p>
+              </div>
+            </li>
+            <li>
+              <span class="help-num" aria-hidden="true">04</span>
+              <div>
+                <strong>Корпус</strong>
+                <p>Три жизни. Столкновение сбрасывает комбо, отнимает жизнь и даёт короткую неуязвимость.</p>
+              </div>
+            </li>
+            <li>
+              <span class="help-num" aria-hidden="true">05</span>
+              <div>
+                <strong>Трасса</strong>
+                <p>Поток едет медленнее тебя. После 900 м наступают сумерки, после 2 300 м — ночь, и машин становится больше.</p>
+              </div>
+            </li>
+          </ol>
+          <button class="btn btn-primary" id="help-ok" type="button" data-close>ПОНЯТНО</button>
+        </div>
+      </dialog>
+
+      <dialog class="modal" id="dlg-settings" aria-labelledby="settings-title">
+        <div class="sheet sheet-settings">
+          <div class="sheet-head">
+            <div>
+              <p class="eyebrow">ЗВУК И ОТКЛИК</p>
+              <h2 id="settings-title">НАСТРОЙКИ</h2>
+            </div>
+            <button class="icon-btn" type="button" data-close aria-label="Закрыть">
+              <svg class="icon" aria-hidden="true" focusable="false"><use href="#i-close" /></svg>
+            </button>
+          </div>
+          <div class="setting-list">
+            <label class="setting-row">
+              <span class="setting-text"><strong>Звук</strong><small>Двигатель, нитро и эффекты</small></span>
+              <input class="switch" type="checkbox" role="switch" id="set-sound" />
+            </label>
+            <label class="setting-row">
+              <span class="setting-text"><strong>Вибрация</strong><small>Отклик на удары и нитро</small></span>
+              <input class="switch" type="checkbox" role="switch" id="set-vibration" />
+            </label>
+            <label class="setting-row">
+              <span class="setting-text"><strong>Тряска экрана</strong><small>Удары и форсаж</small></span>
+              <input class="switch" type="checkbox" role="switch" id="set-shake" />
+            </label>
+          </div>
+          <p class="sheet-note">Настройки сохраняются на этом устройстве.</p>
+        </div>
+      </dialog>
+
+      <div class="toast" id="toast" role="status" aria-live="polite"></div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
