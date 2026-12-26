@@ -1325,8 +1325,9 @@ export class Renderer {
     const width = ps.width;
     const s = width / 100;
     const dyingProgress = engine.dying ? 1 - clamp(engine.endTimer / DYING_TIME, 0, 1) : 0;
-    const steerVis = engine.dying ? clamp(engine.steer, -1, 1) * dyingProgress : clamp(this.carYaw, -1, 1);
-    const rollVis = engine.dying ? clamp(-engine.steer * 0.042, -0.05, 0.05) : -clamp(this.carRoll, -1, 1) * 0.052;
+    // Lateral weight + a slight nose-in yaw, as one rigid rotation: the body must
+    // never squash or shear sideways (that read as a jelly "bubble").
+    const rollVis = engine.dying ? clamp(-engine.steer * 0.042, -0.05, 0.05) : -clamp(this.carRoll, -1, 1) * 0.082;
     const tilt =
       rollVis +
       (engine.dying ? dyingProgress * dyingProgress * 0.92 * (engine.playerX >= 0 ? 1 : -1) : 0);
@@ -1349,13 +1350,6 @@ export class Renderer {
 
     ctx.rotate(tilt);
     ctx.scale(s, s);
-    if (Math.abs(steerVis) > 0.002) {
-      // Rear-view yaw: the nose swings into the turn while the tail steps out.
-      const pivot = -30;
-      ctx.translate(0, pivot);
-      ctx.transform(1 - Math.abs(steerVis) * 0.1, 0, -steerVis * 0.24, 1, 0, 0);
-      ctx.translate(0, -pivot);
-    }
 
     // Nitro under-glow and flame tongues.
     if (nitro > 0.02) {
