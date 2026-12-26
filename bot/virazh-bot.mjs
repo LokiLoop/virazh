@@ -17,7 +17,7 @@ async function api(method, payload = {}) {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(payload),
-    signal: AbortSignal.timeout(70_000),
+    signal: AbortSignal.timeout(15_000),
   });
   const data = await res.json().catch(() => ({}));
   if (!data.ok) throw new Error(`${method}: ${data.description || res.status}`);
@@ -61,27 +61,31 @@ for (;;) {
     me = await setup();
     break;
   } catch (e) {
-    console.error(new Date().toISOString(), e.message);
-    await sleep(5000);
+    console.error(new Date().toISOString(), `${e.message}${e.cause ? ` (${e.cause.code || e.cause.message})` : ''}`);
+    await sleep(3000);
   }
 }
 console.log(`@${me.username}: приложение ${appUrl}, слушаю команды`);
 
 let offset = 0;
 
+const errText = (e) => `${e.message}${e.cause ? ` (${e.cause.code || e.cause.message})` : ''}`;
+
 for (;;) {
   try {
-    const updates = await api('getUpdates', { offset, timeout: 50, allowed_updates: ['message'] });
+    // Short polling: прокси и мобильные сети спокойнее переживают короткие запросы.
+    const updates = await api('getUpdates', { offset, timeout: 0, allowed_updates: ['message'] });
+    if (updates.length === 0) await sleep(2500);
     for (const u of updates) {
       offset = Math.max(offset, u.update_id + 1);
       const msg = u.message;
       if (!msg?.chat || msg.chat.type !== 'private' || typeof msg.text !== 'string') continue;
       const reply = replyFor(msg.text);
       if (!reply) continue;
-      await api('sendMessage', { chat_id: msg.chat.id, ...reply }).catch((e) => console.error(e.message));
+      await api('sendMessage', { chat_id: msg.chat.id, ...reply }).catch((e) => console.error(errText(e)));
     }
   } catch (e) {
-    console.error(new Date().toISOString(), e.message);
+    console.error(new Date().toISOString(), errText(e));
     await sleep(3000);
   }
 }
