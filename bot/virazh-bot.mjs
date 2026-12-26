@@ -53,8 +53,19 @@ async function setup() {
   return me;
 }
 
-const mail = await setup();
-console.log(`@${mail.username}: приложение ${appUrl}, слушаю команды`);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+let me;
+for (;;) {
+  try {
+    me = await setup();
+    break;
+  } catch (e) {
+    console.error(new Date().toISOString(), e.message);
+    await sleep(5000);
+  }
+}
+console.log(`@${me.username}: приложение ${appUrl}, слушаю команды`);
 
 let offset = 0;
 
@@ -71,6 +82,6 @@ for (;;) {
     }
   } catch (e) {
     console.error(new Date().toISOString(), e.message);
-    await new Promise((r) => setTimeout(r, 3000));
+    await sleep(3000);
   }
 }
